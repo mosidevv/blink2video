@@ -192,15 +192,20 @@ jobs:
       - name: Verifier que l'image sait horodater (drawtext)
         run: docker run --rm --entrypoint ffmpeg blink2video:ci -hide_banner -filters | grep -q drawtext
 
-      # Démarre le conteneur comme un utilisateur le ferait (docker run, port
-      # publié) et vérifie que la page sert bien du HTML reconnaissable,
-      # avant d'avoir un vrai compte Blink pour aller plus loin.
+      # Démarre la composition complète. Le healthcheck reste volontairement
+      # public pour Docker, tandis que la page exige les identifiants web.
       - name: Demarrer le conteneur et interroger la page
         run: |
-          docker run -d --name blink2video-ci -p 127.0.0.1:8765:8765 blink2video:ci
-          for i in $(seq 1 20); do
-            if curl -sf http://127.0.0.1:8765/ -o page.html; then break; fi
+          docker run -d --name blink2video-ci \
+            -e BLINK_WEB_USERNAME=ci \
+            -e BLINK_WEB_PASSWORD=ci-password \
+            -p 127.0.0.1:8765:8765 blink2video:ci
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8765/api/health -o health.json; then break; fi
             sleep 1
           done
+          grep -q '"ok": true' health.json || { echo "healthcheck inattendu"; docker logs blink2video-ci; exit 1; }
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/)" = 401
+          curl -sfu ci:ci-password http://127.0.0.1:8765/ -o page.html
           grep -q "blink2video" page.html || { echo "page inattendue"; docker logs blink2video-ci; exit 1; }
           docker stop blink2video-ci

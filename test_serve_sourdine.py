@@ -80,7 +80,8 @@ class TestSourdine(unittest.TestCase):
     def appeler_post(self, handler, camera: str, ignored: bool):
         corps = json.dumps({"camera": camera, "ignored": ignored}).encode("utf-8")
         handler.path = "/api/sourdine"
-        handler.headers = {"Content-Length": str(len(corps))}
+        handler.headers = {"Content-Length": str(len(corps)),
+                           "Content-Type": "application/json"}
         handler.rfile = io.BytesIO(corps)
         reponses = []
         handler.send_json = lambda payload, code=200: reponses.append((code, payload))

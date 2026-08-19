@@ -76,7 +76,8 @@ class TestToggleNAttendPasLeVerrouRegistre(unittest.TestCase):
     def appeler_toggle(self, handler, excluded: bool):
         corps = json.dumps({"identity": self.identity, "excluded": excluded}).encode("utf-8")
         handler.path = "/api/toggle"
-        handler.headers = {"Content-Length": str(len(corps))}
+        handler.headers = {"Content-Length": str(len(corps)),
+                           "Content-Type": "application/json"}
         handler.rfile = io.BytesIO(corps)
         reponses = []
         handler.send_json = lambda payload, code=200: reponses.append((code, payload))
@@ -129,7 +130,8 @@ class TestToggleNAttendPasLeVerrouRegistre(unittest.TestCase):
         handler = self.construire_handler()
         corps = json.dumps({"identity": "../../etc/passwd", "excluded": True}).encode("utf-8")
         handler.path = "/api/toggle"
-        handler.headers = {"Content-Length": str(len(corps))}
+        handler.headers = {"Content-Length": str(len(corps)),
+                           "Content-Type": "application/json"}
         handler.rfile = io.BytesIO(corps)
         reponses = []
         handler.send_json = lambda payload, code=200: reponses.append((code, payload))

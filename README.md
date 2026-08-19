@@ -106,22 +106,18 @@ refuses the first run of an archive downloaded through a browser, hence the
 </details>
 
 <details>
-<summary>With Docker</summary>
+<summary>With Docker on Synology</summary>
 
-```bash
-git clone https://github.com/nico579/blink2video
-cd blink2video
-docker compose up -d
-```
+This maintained variant targets the `mosilife` Synology DS1520+ rather than a
+generic desktop. Follow [README.synology.md](README.synology.md): verify the
+NAS user IDs, create the private dashboard-password secret, prepare the bind
+mounts, then build with Docker Compose.
 
-Open `http://127.0.0.1:8765` and sign in the same way. Settings, the session
-and clips persist in a named volume (`blink_data`), separate from the image,
-so rebuilding the image never loses anything.
-
-The bundled `docker-compose.yml` publishes the port to `127.0.0.1` only,
-matching the binary's own default: there is no login on the dashboard itself,
-so nothing beyond this machine can reach it unless you deliberately widen the
-port mapping yourself.
+The container runs the complete `start` composition, not merely the web server.
+It requires dashboard authentication, keeps credentials/configuration under
+`/volume1/docker`, and stores the large video archive separately under
+`/volume1/media/surveillance/blink`. Port 8765 is for the private LAN only and
+must not be forwarded at the router.
 
 </details>
 

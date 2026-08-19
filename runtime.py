@@ -326,7 +326,10 @@ def ecrire_dossier_stockage(chemin: str) -> None:
     restent, à charge de qui change ce réglage de les reprendre lui-même -
     choix délibéré, un déplacement automatique engageant bien plus (espace
     disque, fichiers ouverts, échec à mi-chemin) pour un réglage qui change
-    rarement."""
+    rarement. Dans un conteneur, BLINK_HOME et ses volumes sont la source de
+    vérité : l'interface ne doit pas tenter d'écrire un pointeur dans /app."""
+    if os.environ.get("BLINK_HOME"):
+        return
     pointeur = _dossier_ancre() / POINTEUR_STOCKAGE
     chemin = chemin.strip()
     if not chemin:

@@ -19,7 +19,9 @@ commande.
 
 import argparse
 import asyncio
+import base64
 import datetime as dt
+import hmac
 import http.server
 import json
 import mimetypes
@@ -52,6 +54,24 @@ import watch
 
 
 BASE_DIR = runtime.app_dir()
+MAX_JSON_BODY = 64 * 1024
+
+
+def _secret_web() -> str:
+    """Lit le mot de passe du tableau de bord depuis un secret ou l'environnement."""
+    fichier = os.environ.get("BLINK_WEB_PASSWORD_FILE", "").strip()
+    if fichier:
+        try:
+            return Path(fichier).read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise RuntimeError(f"Secret web illisible ({fichier}) : {error}") from error
+    return os.environ.get("BLINK_WEB_PASSWORD", "")
+
+
+WEB_USERNAME = os.environ.get("BLINK_WEB_USERNAME", "").strip()
+WEB_PASSWORD = _secret_web()
+WEB_AUTH_ENABLED = bool(WEB_USERNAME and WEB_PASSWORD)
+IN_CONTAINER = os.environ.get("BLINK_CONTAINER", "").lower() in ("1", "true", "yes")
 
 # Un identifiant de clip est un chemin relatif « caméra/mois/fichier.mp4 ».
 # Tout ce qui arrive du navigateur est confronté au registre avant d'ouvrir
@@ -680,6 +700,51 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # le journal d'accès n'apprend rien ici
 
+    def end_headers(self):
+        """Pose les protections de navigateur sur toutes les réponses."""
+        self.send_header("Content-Security-Policy", (
+            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+            "connect-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
+            "base-uri 'none'; form-action 'self'"
+        ))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
+
+    def autoriser(self) -> bool:
+        """Protège le tableau de bord par HTTP Basic quand il est configuré."""
+        if not WEB_AUTH_ENABLED:
+            return True
+        entete = self.headers.get("Authorization", "")
+        if entete.startswith("Basic "):
+            try:
+                brut = base64.b64decode(entete[6:], validate=True).decode("utf-8")
+                username, password = brut.split(":", 1)
+            except (ValueError, UnicodeDecodeError):
+                username, password = "", ""
+            if (hmac.compare_digest(username, WEB_USERNAME)
+                    and hmac.compare_digest(password, WEB_PASSWORD)):
+                return True
+        body = b"Authentification requise.\n"
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="blink2video", charset="UTF-8"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
+    def meme_site(self) -> bool:
+        """Refuse les actions déclenchées par une page d'une autre origine."""
+        provenance = self.headers.get("Sec-Fetch-Site", "")
+        if not provenance or provenance in ("same-origin", "same-site", "none"):
+            return True
+        self.send_json({"error": "requête intersite refusée"}, 403)
+        return False
+
     # ------------------------------------------------------------------ envoi
 
     def send_json(self, payload: dict, status: int = 200) -> None:
@@ -1229,6 +1294,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlparse(self.path).path
+        if route == "/api/health":
+            self.send_json({"ok": True, "version": runtime.VERSION})
+            return
+        if not self.autoriser():
+            return
+        if route in ("/api/refresh", "/api/choisir-dossier") and not self.meme_site():
+            return
         if route == "/":
             body = PAGE.encode("utf-8")
             self.send_response(200)
@@ -1286,11 +1358,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if route == "/api/status":
-            self.send_json({"authenticated": (BASE_DIR / "blink_auth.json").is_file()})
+            self.send_json({"authenticated": (BASE_DIR / "blink_auth.json").is_file(),
+                            "container": IN_CONTAINER})
             return
 
         if route == "/api/autostart":
-            self.send_json({"actif": autostart.est_installe()})
+            self.send_json({"actif": False if IN_CONTAINER else autostart.est_installe(),
+                            "container": IN_CONTAINER})
+            return
+
+        if route == "/api/choisir-dossier" and IN_CONTAINER:
+            self.send_json({"error": "Le stockage est géré par les volumes Docker."}, 409)
             return
 
         if route == "/api/choisir-dossier":
@@ -1375,7 +1453,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json({"passages": runtime.passages(),
                             "clips": len(read_entries(self.paths)),
                             "travail": runtime.travail_en_cours(),
-                            "maj": maj.disponible(reseau=False)})
+                            "maj": {} if IN_CONTAINER else maj.disponible(reseau=False)})
             return
 
         if route == "/api/refresh":
@@ -1541,7 +1619,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length") or 0)
+        if not self.autoriser() or not self.meme_site():
+            return
+        content_type = str(self.headers.get("Content-Type", "")).split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self.send_json({"error": "Content-Type application/json requis"}, 415)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.send_json({"error": "Content-Length invalide"}, 400)
+            return
+        if length < 0 or length > MAX_JSON_BODY:
+            self.send_json({"error": "corps JSON trop volumineux"}, 413)
+            return
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
@@ -1588,6 +1679,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # un refus reseau doivent aussi remonter un message lisible
                 # plutot qu'une erreur 500 muette.
                 self.send_json({"error": f"{type(error).__name__}: {error}"}, 503)
+            return
+
+        if route == "/api/update" and IN_CONTAINER:
+            self.send_json({"error": "Mettez à jour l'image puis recréez le conteneur."}, 409)
             return
 
         if route == "/api/update":
@@ -1640,6 +1735,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             threading.Thread(target=travailler, daemon=True).start()
             self.send_json({"ok": True})
+            return
+
+        if route == "/api/autostart" and IN_CONTAINER:
+            self.send_json({"error": "Le redémarrage automatique est géré par Docker."}, 409)
             return
 
         if route == "/api/autostart":
@@ -1734,6 +1833,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             threading.Thread(target=travailler, daemon=True).start()
             self.send_json({"ok": True})
+            return
+
+        if route == "/api/stop" and IN_CONTAINER:
+            self.send_json({"error": "Arrêtez le service depuis Synology Container Manager."}, 409)
             return
 
         if route == "/api/stop":
@@ -2381,10 +2484,20 @@ function setLang(code, persist) {
   if (persist) localStorage.setItem("lang", _lang);
 }
 
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]);
+}
+
+// Une valeur JSON encodée comme entité HTML reste une chaîne JavaScript dans
+// l'attribut onclick, sans pouvoir fermer cet attribut ni injecter du code.
+const jsAttr = (value) => esc(JSON.stringify(String(value ?? "")));
+
 function fill(select, values, all, label) {
   const kept = select.value;
-  select.innerHTML = `<option value="">${all}</option>` +
-    values.map((v) => `<option value="${v}">${label ? label(v) : v}</option>`).join("");
+  select.innerHTML = `<option value="">${esc(all)}</option>` +
+    values.map((v) => `<option value="${esc(v)}">${esc(label ? label(v) : v)}</option>`).join("");
   if (values.includes(kept)) select.value = kept;
 }
 
@@ -2570,7 +2683,7 @@ function renderLive() {
   if (Object.keys(MSE_ABORT).length) return;
   if (!system) return loadSystem(false);
   if (system.error) {
-    $("list").innerHTML = `<p class="empty">${system.error}</p>`;
+    $("list").innerHTML = `<p class="empty">${esc(system.error)}</p>`;
     return;
   }
   const cameras = system.systems.reduce((n, s) => n + s.cameras.length, 0);
@@ -2580,13 +2693,13 @@ function renderLive() {
 
   $("list").innerHTML = system.systems.map((s) => `
     <h2>
-      ${s.name}
-      <span class="sub tiny">${[s.module,
+      ${esc(s.name)}
+      <span class="sub tiny">${esc([s.module,
         s.module_firmware ? tf("camera.firmware", { v: s.module_firmware }) : null,
-        s.module_serial].filter(Boolean).join(" · ")}</span>
+        s.module_serial].filter(Boolean).join(" · "))}</span>
       <button class="act ${s.armed ? "in" : "out"}"
-              onclick="setArmed('system', '${s.name}', ${!s.armed})">
-        ${s.armed ? t("system.armed") : t("system.disarmed")}
+              onclick="setArmed('system', ${jsAttr(s.name)}, ${!s.armed})">
+        ${esc(s.armed ? t("system.armed") : t("system.disarmed"))}
       </button>
     </h2>
     <div class="grid wide">${s.cameras.map((c) => cameraCard(c, s.armed)).join("")}</div>
@@ -2619,19 +2732,19 @@ function cameraCard(c, systemArmed) {
     <div class="live" id="live-${cssId(c.name)}">${repos(c.name, t("watch.live"))}</div>
     <div class="meta">
       <div>
-        <div class="time">${c.name}</div>
-        <div class="sub">${details || t("camera.none")}</div>
-        <div class="sub tiny">${[c.model,
+        <div class="time">${esc(c.name)}</div>
+        <div class="sub">${esc(details || t("camera.none"))}</div>
+        <div class="sub tiny">${esc([c.model,
           c.firmware ? tf("camera.firmware", { v: c.firmware }) : null, c.serial,
           c.clips_source ? tf("camera.clipssource", { v: c.clips_source }) : t("camera.noclips"),
-        ].filter(Boolean).join(" · ")}</div>
+        ].filter(Boolean).join(" · "))}</div>
       </div>
       <button class="act ${c.armed ? "in" : "out"}"
-              onclick="setArmed('camera', '${c.name}', ${!c.armed})">
-        ${c.armed ? t("camera.detection.on") : t("camera.detection.off")}
+              onclick="setArmed('camera', ${jsAttr(c.name)}, ${!c.armed})">
+        ${esc(c.armed ? t("camera.detection.on") : t("camera.detection.off"))}
       </button>
-      <button class="act grouped" title="${t("camera.wake.title")}"
-              onclick="reveillerCamera('${c.name}', event)">${t("camera.wake")}</button>
+      <button class="act grouped" title="${esc(t("camera.wake.title"))}"
+              onclick="reveillerCamera(${jsAttr(c.name)}, event)">${esc(t("camera.wake"))}</button>
     </div>
   </div>`;
 }
@@ -2644,7 +2757,7 @@ const cssId = (name) => name.replace(/[^\\w-]/g, "_");
 // ouverte côté serveur.
 function failWatch(name, message) {
   const box = $("live-" + cssId(name));
-  box.innerHTML = repos(name, t("watch.retry")) + `<p class="hint overlay">${message}</p>`;
+  box.innerHTML = repos(name, t("watch.retry")) + `<p class="hint overlay">${esc(message)}</p>`;
 }
 
 // Ni <img> (MJPEG) ni la balise <video> du direct MSE ne portent l'attribut
@@ -2711,7 +2824,7 @@ async function connecterMse(name, video, signal, texteAttente, t0) {
   if (box && !$("hint-" + cssId(name))) {
     box.insertAdjacentHTML(
       "beforeend",
-      `<p class="hint overlay" id="hint-${cssId(name)}">${texteAttente}</p>`
+      `<p class="hint overlay" id="hint-${cssId(name)}">${esc(texteAttente)}</p>`
     );
   }
   const hint = $("hint-" + cssId(name));
@@ -2777,7 +2890,7 @@ async function watchMse(name) {
   const box = $("live-" + cssId(name));
   box.innerHTML =
     `<video autoplay muted playsinline></video>
-     <button class="watch stop" data-i18n="watch.stop" onclick="stopWatch('${name}')">${t("watch.stop")}</button>
+     <button class="watch stop" data-i18n="watch.stop" onclick="stopWatch(${jsAttr(name)})">${esc(t("watch.stop"))}</button>
      ${expandBtn(name)}`;
   const video = box.querySelector("video");
   const t0 = performance.now();
@@ -2824,7 +2937,7 @@ async function watchMse(name) {
 // lieu de laisser un rectangle noir jusqu'au rechargement de la page.
 function repos(name, libelle) {
   return `<img class="still" src="/camthumb/${encodeURIComponent(name)}" alt="">
-     <button class="watch" onclick="watchMse('${name}')">${libelle}</button>
+     <button class="watch" onclick="watchMse(${jsAttr(name)})">${esc(libelle)}</button>
      ${expandBtn(name)}`;
 }
 
@@ -2837,9 +2950,9 @@ function expandBtn(name) {
   // l'élément plein écran courant, donc l'état "entrer" est toujours le bon
   // à la création. syncExpandButtons() corrige l'icône/le libellé ensuite,
   // au changement de langue comme au passage en/hors plein écran.
-  return `<button class="watch expand" onclick="toggleFullscreen('${name}')"
-                   title="${t("live.fullscreen.title")}"
-                   aria-label="${t("live.fullscreen.title")}">⛶</button>`;
+  return `<button class="watch expand" onclick="toggleFullscreen(${jsAttr(name)})"
+                   title="${esc(t("live.fullscreen.title"))}"
+                   aria-label="${esc(t("live.fullscreen.title"))}">⛶</button>`;
 }
 
 function syncExpandButtons() {
@@ -2920,7 +3033,7 @@ function renderClips() {
          <a href="#" onclick="afficherTout(); return false;">${t("clips.showall")}</a></p>`
     : "";
   $("list").innerHTML = fenetre + days.map((day) => `
-    <h2>${day}</h2>
+    <h2>${esc(day)}</h2>
     <div class="grid">${clips.filter((c) => c.day === day).map(card).join("")}</div>
   `).join("");
 }
@@ -2938,7 +3051,7 @@ function renderVideos(kind) {
   }
   const cameras = [...new Set(items.map((v) => v.camera))];
   $("list").innerHTML = cameras.map((camera) => `
-    <h2>${camera}</h2>
+    <h2>${esc(camera)}</h2>
     <div class="grid wide">
       ${items.filter((v) => v.camera === camera).map(videoCard).join("")}
     </div>
@@ -2946,16 +3059,16 @@ function renderVideos(kind) {
 }
 
 function videoCard(v) {
-  const url = `${v.kind}/${encodeURI(v.path)}`;
+  const url = `${encodeURIComponent(v.kind)}/${encodeURIComponent(v.path)}`;
   return `<div class="card">
     <video preload="none" controls playsinline
            poster="/thumb/${url}" src="/media/${url}"></video>
     <div class="meta">
       <div>
-        <div class="time">${v.label}</div>
-        <div class="sub">${duration(v.duration)}</div>
+        <div class="time">${esc(v.label)}</div>
+        <div class="sub">${esc(duration(v.duration))}</div>
       </div>
-      <a class="act" href="/media/${url}" download>${t("videos.download")}</a>
+      <a class="act" href="/media/${url}" download>${esc(t("videos.download"))}</a>
     </div>
   </div>`;
 }
@@ -2964,15 +3077,16 @@ function card(c) {
   const [an, mois, jour] = c.day.split("-");
   const ligne = [c.camera, duration(c.duration), `${jour}/${mois}/${an}`, c.time,
                  c.model].filter(Boolean).join(" · ");
+  const identity = encodeURIComponent(c.identity);
   return `<div class="card ${c.excluded ? "out" : ""}">
     <video preload="none" controls playsinline
-           poster="/thumb/clip/${encodeURI(c.identity)}"
-           src="/media/clip/${encodeURI(c.identity)}"></video>
+           poster="/thumb/clip/${identity}"
+           src="/media/clip/${identity}"></video>
     <div class="meta">
-      <div class="time line">${ligne}</div>
+      <div class="time line">${esc(ligne)}</div>
       <button class="act ${c.excluded ? "in" : "out"}"
-              onclick="toggle('${c.identity}', ${!c.excluded})">
-        ${c.excluded ? t("clip.resume") : t("clip.discard")}
+              onclick="toggle(${jsAttr(c.identity)}, ${!c.excluded})">
+        ${esc(c.excluded ? t("clip.resume") : t("clip.discard"))}
       </button>
     </div>
   </div>`;
@@ -3538,6 +3652,11 @@ def main() -> int:
     # locale) : la frontière de sécurité reste alors posée par la publication
     # du port elle-même (voir docker-compose.yml, 127.0.0.1: en dur).
     bind = os.environ.get("BLINK_BIND", "127.0.0.1")
+    auth_requise = os.environ.get("BLINK_REQUIRE_WEB_AUTH", "").lower() in ("1", "true", "yes")
+    if auth_requise and not WEB_AUTH_ENABLED:
+        print("Erreur : BLINK_REQUIRE_WEB_AUTH est actif, mais le nom d'utilisateur "
+              "ou le secret web manque.")
+        return 2
 
     class Server(http.server.ThreadingHTTPServer):
         # http.server active allow_reuse_address, dont la sémantique diffère

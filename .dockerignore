@@ -6,6 +6,8 @@ blink_auth.*.tmp
 watch_config.json
 blink_reglages.json
 blink_home.txt
+.env
+secrets/
 
 .blink_*.json
 .blink_*.json.*
