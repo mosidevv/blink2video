@@ -367,14 +367,32 @@ def processus_vivant(pid: int) -> bool:
             return False
         except PermissionError:
             return True
-        # Un processus tué reste « zombie » jusqu'à ce que son parent le
-        # récupère, et le signal zéro lui parvient encore : sans ce second
-        # examen, « stop » annonce que sa cible a survécu alors qu'elle est
-        # morte, ce qu'un runner a montré aussitôt.
-        etat = lancer(["ps", "-o", "state=", "-p", str(pid)],
-                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                      stderr=subprocess.DEVNULL, text=True, errors="replace",
-                      check=False)
+        # Linux fournit l'état sans dépendance externe. Les images slim n'ont
+        # volontairement pas `ps` : l'appeler faisait tomber /api/passages dès
+        # qu'un téléchargement publiait son fichier de progression.
+        proc = Path("/proc")
+        if proc.is_dir():
+            try:
+                # Le nom entre parenthèses peut contenir des espaces et des
+                # parenthèses : couper sur la dernière ferme le deuxième champ.
+                suite = (proc / str(pid) / "stat").read_text(
+                    encoding="utf-8", errors="replace").rsplit(")", 1)[1]
+                return suite.strip().split(None, 1)[0] != "Z"
+            except FileNotFoundError:
+                return False
+            except PermissionError:
+                return True
+            except (OSError, IndexError):
+                pass
+        # macOS et les Unix sans /proc gardent `ps`, mais son absence ne doit
+        # pas transformer une vérification auxiliaire en panne du serveur.
+        try:
+            etat = lancer(["ps", "-o", "state=", "-p", str(pid)],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True, errors="replace",
+                          check=False)
+        except OSError:
+            return True
         return not (etat.stdout or "").strip().startswith("Z")
     resultat = lancer(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -392,10 +410,20 @@ def ligne_de_commande(pid: int) -> str:
     if pid <= 0:
         return ""
     if os.name != "nt":
-        resultat = lancer(["ps", "-o", "args=", "-p", str(pid)],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True, errors="replace",
-                          check=False)
+        proc = Path("/proc")
+        if proc.is_dir():
+            try:
+                return (proc / str(pid) / "cmdline").read_bytes().replace(
+                    b"\0", b" ").decode("utf-8", errors="replace").strip()
+            except OSError:
+                return ""
+        try:
+            resultat = lancer(["ps", "-o", "args=", "-p", str(pid)],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True, errors="replace",
+                              check=False)
+        except OSError:
+            return ""
         return (resultat.stdout or "").strip()
     # « wmic », déprécié, disparaît des images Windows récentes ; Get-CimInstance
     # est son remplaçant courant pour interroger un processus par PID.
