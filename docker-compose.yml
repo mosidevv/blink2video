@@ -13,6 +13,7 @@ services:
     user: "${PUID:-1026}:${PGID:-100}"
     environment:
       TZ: "${TZ:-America/New_York}"
+      BLINK_HUB: "${BLINK_HUB:-Maison}"
       BLINK_WEB_USERNAME: "${BLINK_WEB_USERNAME:-mosi}"
       BLINK_WEB_PASSWORD_FILE: /run/secrets/web_password
     secrets:

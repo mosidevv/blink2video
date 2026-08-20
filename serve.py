@@ -3597,7 +3597,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--normalized-output", type=Path, default=md.DEFAULT_NORMALIZED)
     parser.add_argument("--excluded-output", type=Path, default=md.DEFAULT_EXCLUDED)
     parser.add_argument("--timezone", default="Europe/Paris")
-    parser.add_argument("--hub", default="Maison", help="nom du Sync Module Blink")
+    parser.add_argument(
+        "--hub", default=os.environ.get("BLINK_HUB", "Maison"),
+        help="nom du Sync Module Blink (BLINK_HUB dans un conteneur)",
+    )
     parser.add_argument(
         "--thumbs", type=Path, default=BASE_DIR / ".blink_thumbs",
         help="cache des vignettes ; jetable, refabriqué à la demande",

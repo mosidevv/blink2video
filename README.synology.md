@@ -31,7 +31,7 @@ umask 077
 openssl rand -base64 30 > secrets/web_password
 ```
 
-Save the generated dashboard password in Bitwarden. Do not commit `.env` or `secrets/`.
+Save the generated dashboard password in Bitwarden. Set `BLINK_HUB` in `.env` to the exact Blink Sync Module system name shown by the account (for example, `Little Falls (Outdoor)`). Do not commit `.env` or `secrets/`.
 
 Make the mounted directories writable by the verified `PUID:PGID`, then build and start:
 
