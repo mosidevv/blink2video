@@ -40,7 +40,9 @@ services:
       - ALL
     pids_limit: 256
     mem_limit: 2g
-    cpus: 2.0
+    # DSM's kernel does not expose the CPU CFS quota used by `cpus`/NanoCPUs.
+    # A reduced scheduling share still prevents this service dominating under load.
+    cpu_shares: 512
     logging:
       driver: json-file
       options:

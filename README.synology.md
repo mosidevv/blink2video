@@ -7,7 +7,7 @@ Target: Synology DS1520+ (`linux/amd64`), DSM Container Manager, Docker 24.
 - Runs `blink2video start`, not `serve`, so monitoring, USB/cloud downloads and archive assembly actually run.
 - Runs without root privileges, with all Linux capabilities dropped and a read-only root filesystem.
 - Requires dashboard authentication and reads its password from a mounted secret file.
-- Adds a health endpoint/check, bounded logs, PID/memory/CPU limits and deterministic Python dependencies.
+- Adds a health endpoint/check, bounded logs, PID/memory limits, reduced CPU scheduling weight and deterministic Python dependencies.
 - Keeps credentials and registry data under `/volume1/docker`, while large video archives live under `/volume1/media/surveillance/blink`.
 - Disables desktop-only controls such as autostart, folder picking, self-update and the Stop button when containerised.
 
