@@ -90,6 +90,20 @@ class ValidationJoursTests(unittest.TestCase):
                     runtime.jours_non_negatifs(valeur)
 
 
+class ProcessusTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "vérification Unix")
+    def test_processus_courant_est_lisible_sans_ps_sous_linux(self) -> None:
+        self.assertTrue(runtime.processus_vivant(os.getpid()))
+        self.assertTrue(runtime.ligne_de_commande(os.getpid()))
+
+    @unittest.skipIf(os.name == "nt", "vérification Unix")
+    def test_absence_de_proc_et_ps_ne_fait_pas_tomber_le_serveur(self) -> None:
+        with mock.patch.object(runtime.Path, "is_dir", return_value=False), \
+             mock.patch.object(runtime, "lancer", side_effect=FileNotFoundError):
+            self.assertTrue(runtime.processus_vivant(os.getpid()))
+            self.assertEqual(runtime.ligne_de_commande(os.getpid()), "")
+
+
 class VerrouTests(unittest.TestCase):
     """B-05 : acquisition atomique, jamais de vol d'un propriétaire vivant,
     récupération d'un verrou abandonné par un processus mort."""

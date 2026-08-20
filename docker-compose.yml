@@ -1,15 +1,55 @@
+name: blink2video
+
 services:
   blink2video:
-    build: .
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: blink2video:synology
+    container_name: blink2video
+    init: true
     restart: unless-stopped
+    user: "${PUID:-1026}:${PGID:-100}"
+    environment:
+      TZ: "${TZ:-America/New_York}"
+      BLINK_HUB: "${BLINK_HUB:-Maison}"
+      BLINK_WEB_USERNAME: "${BLINK_WEB_USERNAME:-mosi}"
+      BLINK_WEB_PASSWORD_FILE: /run/secrets/web_password
+    secrets:
+      - web_password
     ports:
-      # Reduit a cette machine par defaut, comme le binaire hors conteneur.
-      # Retirer le "127.0.0.1:" expose le tableau de bord a tout le reseau
-      # local : il n'y a aujourd'hui aucun mot de passe dessus, ce doit etre
-      # un choix volontaire, pas un effet de bord de la publication du port.
-      - "127.0.0.1:8765:8765"
+      # LAN only. Do not forward this port at the router. A public hostname
+      # should be added only through the existing HTTPS reverse proxy.
+      - "${BLINK_BIND_IP:-192.168.68.88}:8765:8765"
     volumes:
-      - blink_data:/data
+      # Credentials, settings, registry, thumbnails and logs.
+      - /volume1/docker/blink2video/data:/data
+      # Large video data stays outside the Docker-config backup set.
+      - /volume1/media/surveillance/blink/raw:/data/Blink_Clips
+      - /volume1/media/surveillance/blink/normalized:/data/Blink_Normalized
+      - /volume1/media/surveillance/blink/excluded:/data/Blink_Excluded
+      - /volume1/media/surveillance/blink/daily:/data/Blink_Daily
+      - /volume1/media/surveillance/blink/weekly:/data/Blink_Weekly
+      - /volume1/media/surveillance/blink/monthly:/data/Blink_Monthly
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 2g
+    # DSM's kernel does not expose the CPU CFS quota used by `cpus`/NanoCPUs.
+    # A reduced scheduling share still prevents this service dominating under load.
+    cpu_shares: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
-volumes:
-  blink_data:
+secrets:
+  web_password:
+    file: ./secrets/web_password

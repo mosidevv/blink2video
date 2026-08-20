@@ -118,22 +118,18 @@ du tableau. Un clic droit puis « Ouvrir » fait la même chose.
 </details>
 
 <details>
-<summary>Avec Docker</summary>
+<summary>Avec Docker sur Synology</summary>
 
-```bash
-git clone https://github.com/nico579/blink2video
-cd blink2video
-docker compose up -d
-```
+Cette variante maintenue cible le Synology DS1520+ `mosilife`, et non un poste
+générique. Suivez [README.synology.md](README.synology.md) : vérifiez les
+identifiants Unix du compte NAS, créez le secret privé du tableau de bord,
+préparez les montages, puis construisez avec Docker Compose.
 
-Ouvrez `http://127.0.0.1:8765` et connectez-vous de la même façon. Réglages,
-session et clips persistent dans un volume nommé (`blink_data`), séparé de
-l'image : reconstruire l'image ne perd jamais rien.
-
-Le `docker-compose.yml` fourni publie le port sur `127.0.0.1` uniquement,
-comme le binaire par défaut : il n'y a aucune connexion sur le tableau de bord
-lui-même, donc rien au-delà de cette machine ne peut l'atteindre sauf à élargir
-volontairement la publication du port.
+Le conteneur lance la composition `start` complète, pas seulement le serveur
+web. Il exige une authentification du tableau de bord, garde les identifiants et
+la configuration sous `/volume1/docker`, et place la volumineuse archive vidéo
+à part sous `/volume1/media/surveillance/blink`. Le port 8765 est réservé au
+réseau local et ne doit pas être transféré sur le routeur.
 
 </details>
 
