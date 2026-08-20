@@ -711,6 +711,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         super().end_headers()
 
     def autoriser(self) -> bool:
@@ -1618,6 +1620,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return True
 
     def do_POST(self):
+        # Fermer après toute requête POST. Plusieurs refus interviennent avant
+        # la lecture du corps (authentification, origine, type ou taille). En
+        # HTTP/1.1, le laisser sur la connexion empoisonnerait la requête
+        # suivante, dont la ligne commencerait par les octets non consommés.
+        self.close_connection = True
         route = urlparse(self.path).path
         if not self.autoriser() or not self.meme_site():
             return

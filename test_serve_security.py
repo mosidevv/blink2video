@@ -24,6 +24,7 @@ class TestsSecuriteHTTP(unittest.TestCase):
         handler.do_POST()
         handler.send_json.assert_called_once_with(
             {"error": "Content-Type application/json requis"}, 415)
+        self.assertTrue(handler.close_connection)
 
     def test_post_refuse_un_corps_trop_volumineux(self):
         handler = self.handler()
@@ -38,6 +39,7 @@ class TestsSecuriteHTTP(unittest.TestCase):
         handler.do_POST()
         handler.send_json.assert_called_once_with(
             {"error": "requête intersite refusée"}, 403)
+        self.assertTrue(handler.close_connection)
 
     def test_basic_auth_compare_les_deux_champs(self):
         handler = self.handler()
